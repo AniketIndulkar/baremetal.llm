@@ -1,0 +1,42 @@
+[package]
+name = "bmllm-fajita"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "First-boot kernel for the OnePlus 6T (fajita, SDM845)"
+
+[workspace]
+
+[[bin]]
+name = "bmllm-fajita"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+platform-qemu-virt = { path = "../qemu-virt" }
+platform-api = { path = "../../crates/platform-api" }
+backend-aarch64 = { path = "../../backends/aarch64" }
+compute = { path = "../../crates/compute" }
+inference-core = { path = "../../crates/inference-core" }
+model-format = { path = "../../crates/model-format" }
+usb-acm = { path = "../../crates/usb-acm" }
+tokenizer = { path = "../../crates/tokenizer" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+
+[profile.dev]
+panic = "abort"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# As in the other platforms: the wording Rust 1.100 prefers.
+chunks_exact_to_as_chunks = "allow"

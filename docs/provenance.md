@@ -869,3 +869,14 @@ It has to go with every copy, source or boot image, and into the public export.
   order of starting, joining and leaving (`core.c`, `mac.c`, `dp_tx.c`), the radio settings made at start, that the
   integrity key stays in the host, and how a protected management frame is laid out for the firmware.
 - The rest is our own code. No GPL or HakiOS code was used.
+
+## OnePlus 6T port (2026-12-29)
+
+`platform/fajita`, `tools/fajita`, `tools/to-q4-0`, `backends/aarch64/src/q4_nodot.rs`.
+
+- Our own code, built on this project's kernel and engine. No GPL code was copied.
+- Read as documentation, for register addresses, bit positions and the order of steps only (GPL-2.0): Linux's
+  `gcc-sdm845.c` and `sdm845.dtsi`; `clk-cpu-osm.c` of LineageOS's kernel for this phone.
+- The USB PHY's settings and the clock and memory layout are values read from the phone's own device tree.
+- LineageOS's `boot.img` and `dtbo.img` are used when an image is built. They are not in this repository, and neither
+  are the built images, which contain LineageOS's device tree.

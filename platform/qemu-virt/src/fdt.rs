@@ -15,7 +15,7 @@ pub const MAX_RESERVED_REGIONS: usize = 48;
 pub const MAX_CPUS: usize = 8;
 pub const MAX_STRING: usize = 128;
 /// `/chosen/bootargs` capacity: ABL appends ~1.5 KiB of its own arguments.
-pub const MAX_BOOTARGS: usize = 2048;
+pub const MAX_BOOTARGS: usize = 4096;
 // 4 MiB: QEMU expands a supplied -dtb to ~1.7 MiB, and ABL may pad/overlay
 // the appended DTB; the alioth vendor DTB itself is ~842 KiB.
 const MAX_DTB_SIZE: usize = 4 << 20;
@@ -134,6 +134,10 @@ pub struct FdtInfo {
     pub framebuffer: Option<FramebufferRegion>,
     pub model: Option<FixedStr>,
     pub compatible: Option<FixedStr>,
+    /// `linux,initrd-start` and `linux,initrd-end` of `/chosen`: the ramdisk
+    /// the bootloader loaded. 0 when there is none.
+    pub initrd_start: u64,
+    pub initrd_end: u64,
 }
 
 impl FdtInfo {
@@ -165,6 +169,8 @@ impl FdtInfo {
             framebuffer: None,
             model: None,
             compatible: None,
+            initrd_start: 0,
+            initrd_end: 0,
         }
     }
 
@@ -392,6 +398,22 @@ impl Parser {
                 let mut s = FixedStr::<MAX_BOOTARGS>::empty();
                 s.set(first_cstr(bytes));
                 self.info.bootargs = Some(s);
+                return Ok(());
+            }
+            if top == b"chosen"
+                && (name == b"linux,initrd-start" || name == b"linux,initrd-end")
+            {
+                // One or two cells, whatever `#address-cells` says.
+                let bytes = self.prop_bytes(prop)?;
+                if bytes.len() != 4 && bytes.len() != 8 {
+                    return Err(FdtError::Malformed);
+                }
+                let value = bytes.iter().fold(0, |v, &b| v << 8 | u64::from(b));
+                if name == b"linux,initrd-start" {
+                    self.info.initrd_start = value;
+                } else {
+                    self.info.initrd_end = value;
+                }
                 return Ok(());
             }
             if top == b"aliases" && name == b"serial0" {
