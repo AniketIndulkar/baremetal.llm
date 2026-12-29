@@ -9,3 +9,7 @@ publish = false
 
 [dependencies]
 compute = { path = "../../crates/compute" }
+
+[lints.clippy]
+# As in the platforms: the wording Rust 1.100 prefers.
+chunks_exact_to_as_chunks = "allow"

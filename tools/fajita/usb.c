@@ -10,6 +10,7 @@
 //   adopt: the firmware left an SMMU entry for USB that lets it through; translating: one that does not (both: PHY awake)
 //   dead: the PHY never wakes up
 //   off: the port has no power; replug: the cable is pulled and put back before every connection
+#include <mach/mach_time.h>
 #include <arpa/inet.h>
 #include <libkern/OSByteOrder.h>
 #include <libkern/OSCacheControl.h>
@@ -165,12 +166,18 @@ static uint32_t command(int ep, uint32_t cmd, uint32_t p0, uint32_t p1) {
 
 // The clock of the fast cores and the heat it makes. With ",hot" full speed would lead to 200 degrees; with ",blind" a
 // sensor falls silent after a while of hurry. The kernel must never let either go on.
+static double tick; // seconds in a unit of hv_vcpu_get_exec_time
 static struct { uint32_t step; double heat, at, hurry, silent; } clk = {.heat = 35};
 static const int MHZ[] = {825, 902, 979, 1056, 1209, 1286, 1363, 1459, 1536, 1612, 1689, 1766, 1843, 1920, 1996, 2092, 2169, 2246, 2323,
                           2400, 2476, 2553, 2707, 2803};
 enum { ALL_CORES = 22, STEPS = 24 };
-static void heat(void) {
-    double t = now(), goal = 35 + clk.step * (usb.hot ? 7.5 : 0.5), d = clk.at ? t - clk.at : 0;
+static void heat(hv_vcpu_t cpu) {
+    static hv_vcpu_t last; static double ran;
+    uint64_t ticks = 0; hv_vcpu_get_exec_time(cpu, &ticks);
+    double t = now(), goal = 35 + clk.step * (usb.hot ? 7.5 : 0.5), d = clk.at ? t - clk.at : 0, run = ticks * tick;
+    // A busy Mac may stop this machine for 50 ms, which no phone does: it only heats up while the core runs.
+    if (cpu == last && goal > clk.heat && run - ran < d) d = run - ran;
+    last = cpu; ran = run;
     clk.heat += (goal - clk.heat) * (d > 1 ? 1 : d);
     clk.at = t;
     if (!clk.step) clk.hurry = 0;
@@ -220,7 +227,7 @@ static bool usb_access(uint64_t at, bool writes, uint32_t *v, hv_vcpu_t cpu) {
     }
     // Clocks of the caches and cores, and the temperature sensors: only the step of the fast cores may be changed.
     if ((at >= 0x17d41000 && at < 0x17d46c00) || (at >= 0xc263000 && at < 0xc263200)) {
-        heat();
+        heat(cpu);
         if (writes) {
             RULE(at == 0x17d45800 + 0x920, "write to a clock or sensor, %#llx", at);
             RULE(*v < ALL_CORES && *v <= clk.step + 1, "step %u after %u", *v, clk.step);
@@ -485,6 +492,7 @@ static void usb_start(const char *how) {
     usb.port = atoi(how);
     usb.adopt = strstr(how, ",adopt"); usb.translating = strstr(how, ",translating");
     usb.off = strstr(how, ",off"); usb.dead = strstr(how, ",dead"); usb.replug = strstr(how, ",replug");
+    mach_timebase_info_data_t unit; mach_timebase_info(&unit); tick = unit.numer / 1e9 / unit.denom;
     usb.hot = strstr(how, ",hot"); usb.blind = strstr(how, ",blind");
     usb.awake = usb.adopt || usb.translating;
     // What the bootloader leaves (numbers from the phone): a stopped controller, and an SMMU with a few devices in it, the last bank included.
