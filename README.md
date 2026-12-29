@@ -1,3 +1,9 @@
+> [!NOTE]
+> **This is a fork that adds the OnePlus 6T (2018, Snapdragon 845).** It boots into Qwen3.5-4B with no Android and no
+> Linux, and writes 4.1 tokens per second. Start here: **[OnePlus 6T guide](platform/fajita/README.md)**.
+> Everything below is the original project's own README, about the POCO F3. All credit for the engine goes to
+> [quanliew28/baremetal.llm](https://github.com/quanliew28/baremetal.llm).
+
 <h1 align="center">baremetal.llm</h1>
 
 <p align="center"><b>Run a language model directly on a POCO F3, with Android still on disk.</b></p>
