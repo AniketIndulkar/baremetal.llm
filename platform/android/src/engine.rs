@@ -345,19 +345,21 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
     };
     #[cfg(not(has_agent_f_runner))]
     let model_sha256: Option<String> = None;
-    // Phase 20 B2 / G4b: interleave Q4_0 and Q8_0 weights in place on DotProd
-    // CPUs (bit-identical results; see inference_core::repack). A scalar
+    // Phase 20 B2 / G4b: interleave Q4_0 weights in place on every NEON CPU,
+    // and Q8_0 and K-quant weights on DotProd CPUs, which alone have kernels
+    // for them (bit-identical results; see inference_core::repack). A scalar
     // backend session over a repacked model stays correct but uses the slower
     // per-block gather path. An accelerator that consumes plain Q8_0 matrices
     // keeps Q8_0 plain.
-    let repack = if detect_cpu_features().dotprod {
+    let features = detect_cpu_features();
+    let repack = if features.neon {
         let total_t = Instant::now();
         let limits = Limits::default();
         let t4 = Instant::now();
         let proof4 = inference_core::repack_q4_0x4(&mut [&mut bytes[..]], &limits, &mut || true)
             .map_err(|e| format!("repack error: {e:?}"))?;
         let q4_ns = t4.elapsed().as_nanos() as u64;
-        let (proof8, q8_ns) = if backend_requires_plain_q8(kind) {
+        let (proof8, q8_ns) = if !features.dotprod || backend_requires_plain_q8(kind) {
             (None, None)
         } else {
             let t8 = Instant::now();
@@ -368,7 +370,7 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
         // Q4_K and Q6_K likewise, unless `BMLLM_KREPACK=0`. An accelerator
         // session reads the file's layout.
         let krepack = std::env::var_os("BMLLM_KREPACK").is_none_or(|v| v != "0");
-        let proof_k = if krepack && !backend_requires_plain_q8(kind) {
+        let proof_k = if features.dotprod && krepack && !backend_requires_plain_q8(kind) {
             let proof = inference_core::repack_kx4(&mut [&mut bytes[..]], &limits, &mut || true)
                 .map_err(|e| format!("repack error: {e:?}"))?;
             Some(proof)
@@ -2172,7 +2174,7 @@ mod repack_tests {
     use super::*;
 
     #[test]
-    fn open_model_repacks_q4_0_on_dotprod_hosts() {
+    fn open_model_repacks_q4_0_on_neon_hosts() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../models/smollm2-135m-q4_0.gguf"
@@ -2182,8 +2184,8 @@ mod repack_tests {
             return;
         }
         let m = open_model(path).expect("open q4_0 model");
-        assert_eq!(m.q4_repack_ns.is_some(), detect_cpu_features().dotprod);
-        assert_eq!(m.repack_ns.is_some(), detect_cpu_features().dotprod);
+        assert_eq!(m.q4_repack_ns.is_some(), detect_cpu_features().neon);
+        assert_eq!(m.repack_ns.is_some(), detect_cpu_features().neon);
         assert!(m.q8_repack_ns.is_none());
         let json = model_info_json(&m);
         assert!(json.contains(&format!("\"repacked\":{}", m.repack_ns.is_some())));

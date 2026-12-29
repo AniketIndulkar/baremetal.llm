@@ -158,6 +158,8 @@ pub mod probe;
 #[cfg(target_arch = "aarch64")]
 mod q4_1;
 #[cfg(target_arch = "aarch64")]
+mod q4_nodot;
+#[cfg(target_arch = "aarch64")]
 mod ternary;
 #[cfg(target_arch = "aarch64")]
 pub mod tq1_bench;
@@ -301,9 +303,14 @@ impl Backend for Aarch64 {
                         // validated Q4_0x4 matrix and `xq` has `cols / 32`
                         // Q8_0 blocks.
                         unsafe { neon::matvec_q4_0x4_sdot(w, xq, rows, out) };
-                        return;
+                    } else {
+                        let xq = x.q8.expect("quantized matvec requires q8 activation");
+                        assert_eq!(xq.len(), w.cols() / QK * Q8_0_BLOCK_BYTES);
+                        // SAFETY: `neon` is set; `w` is a validated Q4_0x4
+                        // matrix and `xq` has `cols / 32` Q8_0 blocks.
+                        unsafe { q4_nodot::matmul(w, xq, 1, rows, out) };
                     }
-                    // Without DotProd: scalar gather path (same results).
+                    return;
                 }
                 GgmlType::Q8_0x4 => {
                     if self.dotprod() {
@@ -774,7 +781,12 @@ pub fn matmul(
                 };
                 return;
             }
-            GgmlType::Q4_0x4 => {}
+            GgmlType::Q4_0x4 => {
+                let q = xq.expect("quantized matmul requires q8 activations");
+                // SAFETY: `neon` is set; shapes validated above.
+                unsafe { q4_nodot::matmul(w, q, tokens, rows, out) };
+                return;
+            }
             GgmlType::Q8_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.

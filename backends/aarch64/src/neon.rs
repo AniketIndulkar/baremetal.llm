@@ -436,6 +436,66 @@ unsafe fn block_sum_neon(w0: int8x16_t, w1: int8x16_t, x0: int8x16_t, x1: int8x1
     vaddvq_s32(vaddq_s32(vaddq_s32(a0, a1), vaddq_s32(a2, a3)))
 }
 
+/// Products of one Q4_0 row block with an activation block, summed four to a
+/// lane. Q4_0 weights are in `-8..=7`, so a product is at most 1024 in
+/// magnitude and a lane at most 4096: no widening to `i32` is needed yet.
+/// Only valid for weights from [`unpack_q4_0`].
+///
+/// # Safety
+/// Requires `neon`; operands are register values.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn q4_row_products(w: (int8x16_t, int8x16_t), x0: int8x16_t, x1: int8x16_t) -> int16x8_t {
+    let p = vmull_s8(vget_low_s8(w.0), vget_low_s8(x0));
+    let p = vmlal_high_s8(p, w.0, x0);
+    let p = vmlal_s8(p, vget_low_s8(w.1), vget_low_s8(x1));
+    vmlal_high_s8(p, w.1, x1)
+}
+
+/// [`block_sum_neon`] for Q4_0 weights. The eight lanes of
+/// [`q4_row_products`] are widened once.
+///
+/// # Safety
+/// Requires `neon`; operands are register values.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn block_sum_q4_neon(w0: int8x16_t, w1: int8x16_t, x0: int8x16_t, x1: int8x16_t) -> i32 {
+    // SAFETY: register-only arithmetic.
+    unsafe { vaddlvq_s16(q4_row_products((w0, w1), x0, x1)) }
+}
+
+/// [`quad_sum_neon`] for Q4_0 weights: exact sums `[r0, r1, r2, r3]`. Two
+/// pairwise adds bring a lane to at most 16384, which still fits `i16`; the
+/// last one widens.
+///
+/// # Safety
+/// Requires `neon`; operands are register values.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn quad_sum_q4_neon(
+    w: [(int8x16_t, int8x16_t); 4],
+    x0: int8x16_t,
+    x1: int8x16_t,
+) -> int32x4_t {
+    // SAFETY: register-only arithmetic.
+    unsafe {
+        let p01 = vpaddq_s16(q4_row_products(w[0], x0, x1), q4_row_products(w[1], x0, x1));
+        let p23 = vpaddq_s16(q4_row_products(w[2], x0, x1), q4_row_products(w[3], x0, x1));
+        vpaddlq_s16(vpaddq_s16(p01, p23))
+    }
+}
+
+/// Hints that the cache line at `p` will be read soon.
+///
+/// # Safety
+/// None beyond `neon`: a prefetch never faults, so `p` may be out of bounds.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn prefetch(p: *const u8) {
+    // SAFETY: PRFM has no architectural effect besides the hint.
+    unsafe { asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack, preserves_flags)) }
+}
+
 /// Unpack the 16 packed bytes of a Q4_0 block into two signed i8x16 vectors,
 /// elements `0..16` (low nibbles - 8) and `16..32` (high nibbles - 8).
 ///
@@ -859,34 +919,32 @@ pub(crate) unsafe fn matvec_q4_0_neon(
 ) {
     let cols = w.cols();
     let nb = cols / QK;
+    let row_bytes = w.row_bytes();
     let xp = xq.as_ptr();
     let mut idx = 0usize;
     while idx + 4 <= out.len() {
-        let r0 = w.row(rows.start + idx);
-        let r1 = w.row(rows.start + idx + 1);
-        let r2 = w.row(rows.start + idx + 2);
-        let r3 = w.row(rows.start + idx + 3);
-        let rp = [r0.as_ptr(), r1.as_ptr(), r2.as_ptr(), r3.as_ptr()];
-        let mut s = [0f32; 4];
+        let rp = [0, 1, 2, 3].map(|i| w.row(rows.start + idx + i).as_ptr());
+        let mut acc = vdupq_n_f32(0.0);
         for b in 0..nb {
             let xo = b * Q8_0_BLOCK_BYTES;
             let wo = b * Q4_0_BLOCK_BYTES;
-            // SAFETY: block offsets stay inside the validated slices.
+            // SAFETY: block offsets stay inside the validated slices. The
+            // prefetched addresses may lie past the matrix, which is allowed.
             unsafe {
                 let xb = xp.add(xo);
                 let x0 = load_s8x16(xb.add(2));
                 let x1 = load_s8x16(xb.add(18));
-                let dx = load_scale(xb);
-                for (lane, rptr) in rp.iter().enumerate() {
-                    let wb = rptr.add(wo);
-                    let (wlo, whi) = unpack_q4_0(wb.add(2));
-                    let dw = load_scale(wb);
-                    let isum = block_sum_neon(wlo, whi, x0, x1);
-                    s[lane] += (isum as f32) * (dw * dx);
+                let wb = rp.map(|p| p.add(wo));
+                for p in wb {
+                    prefetch(p.wrapping_add(4 * row_bytes));
                 }
+                let sums = quad_sum_q4_neon(wb.map(|p| unpack_q4_0(p.add(2))), x0, x1);
+                let d = load_scales4(wb[0], wb[1], wb[2], wb[3]);
+                acc = scale_acc(acc, sums, d, load_scale(xb));
             }
         }
-        out[idx..idx + 4].copy_from_slice(&s);
+        // SAFETY: `idx + 4 <= out.len()`.
+        unsafe { st_f32x4(out.as_mut_ptr().add(idx), acc) };
         idx += 4;
     }
     while idx < out.len() {
@@ -903,7 +961,7 @@ pub(crate) unsafe fn matvec_q4_0_neon(
                 let x0 = load_s8x16(xb.add(2));
                 let x1 = load_s8x16(xb.add(18));
                 let (wlo, whi) = unpack_q4_0(wb.add(2));
-                let isum = block_sum_neon(wlo, whi, x0, x1);
+                let isum = block_sum_q4_neon(wlo, whi, x0, x1);
                 s += (isum as f32) * (load_scale(wb) * load_scale(xb));
             }
         }
@@ -3530,8 +3588,8 @@ matmul_quant_body!(
 );
 matmul_quant_body!(
     load_q4_block,
-    block_sum_neon,
-    quad_sum_neon,
+    block_sum_q4_neon,
+    quad_sum_q4_neon,
     "neon",
     Q4_0_BLOCK_BYTES,
     matmul_q4_0_neon
@@ -5311,6 +5369,34 @@ macro_rules! sdot_lane {
     }};
 }
 
+/// The four consecutive f16 row scales at the start of an interleaved block.
+/// FCVTL widens each exactly, so lane `i` equals `load_scale` of row `i`'s
+/// original block.
+///
+/// # Safety
+/// Requires `neon`; `bp` must be valid for 8 readable bytes. `bp` may be
+/// unaligned (group blocks are 72 bytes inside GGUF tensor data): the 8-byte
+/// LDR relies on weights living in Normal memory with SCTLR_EL1.A clear, the
+/// same assumption as [`load_scale`] (true for host OSes, Android, and the
+/// kernel's MMU setup).
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn load_group_scales(bp: *const u8) -> float32x4_t {
+    let d: float32x4_t;
+    // SAFETY: the caller guarantees 8 readable bytes at `bp`.
+    unsafe {
+        asm!(
+            "ldr {t:d}, [{p}]",
+            "fcvtl {o:v}.4s, {t:v}.4h",
+            p = in(reg) bp,
+            t = out(vreg) _,
+            o = out(vreg) d,
+            options(pure, readonly, nostack, preserves_flags),
+        );
+    }
+    d
+}
+
 /// One interleaved block of a 4-row group, unpacked: the eight 16-byte
 /// weight vectors (`lo[k]`, `hi[k]`, values ×16) and the four row scales.
 #[derive(Clone, Copy)]
@@ -5330,23 +5416,9 @@ pub(crate) struct Q4x4Block {
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn load_q4x4_block(bp: *const u8) -> Q4x4Block {
     let m = vdupq_n_u8(0xF0);
-    let d: float32x4_t;
-    // SAFETY: the caller guarantees 72 readable bytes at `bp`. `bp` may be
-    // unaligned (group blocks are 72 bytes inside GGUF tensor data): the
-    // 8-byte LDR relies on weights living in Normal memory with SCTLR_EL1.A
-    // clear, the same assumption as `load_scale` above (true for host OSes,
-    // Android, and the kernel's MMU setup). The scales
-    // are four consecutive f16 (8 bytes); FCVTL widens each exactly, so lane
-    // `i` equals `load_scale` of row `i`'s original block.
+    // SAFETY: the caller guarantees 72 readable bytes at `bp`.
     unsafe {
-        asm!(
-            "ldr {t:d}, [{p}]",
-            "fcvtl {o:v}.4s, {t:v}.4h",
-            p = in(reg) bp,
-            t = out(vreg) _,
-            o = out(vreg) d,
-            options(pure, readonly, nostack, preserves_flags),
-        );
+        let d = load_group_scales(bp);
         let q = [
             ld_u8x16(bp.add(8)),
             ld_u8x16(bp.add(24)),

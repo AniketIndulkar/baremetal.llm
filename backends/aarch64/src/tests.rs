@@ -1988,6 +1988,103 @@ fn q4_0x4_bit_identical_to_q4_0() {
     }
 }
 
+/// The kernels without DotProd add up products in `i16`. The largest sums a
+/// block can reach, 32 * (-8 * -128) and 32 * (7 * -128), must still be
+/// exact, in the plain and the packed layout and in the row tail.
+#[test]
+fn q4_0_without_dotprod_is_exact_at_the_extremes() {
+    let no_dot = Aarch64::new(features(true, false, true, false));
+    let (rows, cols, tokens) = (15usize, 64usize, 5usize);
+    let one = 0x3C00u16.to_le_bytes();
+    let mut plain = Vec::new();
+    for r in 0..rows {
+        for _ in 0..cols / QK {
+            plain.extend_from_slice(&one);
+            plain.extend_from_slice(&[if r % 2 == 0 { 0x00 } else { 0xFF }; 16]);
+        }
+    }
+    let mut packed = plain.clone();
+    let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
+    assert!(compute::repack_q4_0x4(
+        &mut packed,
+        rows,
+        cols,
+        0..rows / 4,
+        &mut scratch
+    ));
+    let mut xq = Vec::new();
+    for t in 0..tokens {
+        for _ in 0..cols / QK {
+            xq.extend_from_slice(&one);
+            xq.extend_from_slice(&[if t % 2 == 0 { 0x80 } else { 0x7F }; 32]);
+        }
+    }
+    let x = vec![0f32; tokens * cols];
+    for (ty, data) in [(GgmlType::Q4_0, &plain), (GgmlType::Q4_0x4, &packed)] {
+        let w = WeightMatrix::new(ty, rows, cols, data).unwrap();
+        for n in [1, tokens] {
+            let mut out = vec![0f32; n * rows];
+            let q = &xq[..n * cols / QK * Q8_0_BLOCK_BYTES];
+            no_dot.matmul(&w, &x[..n * cols], Some(q), None, n, 0..rows, &mut out);
+            for t in 0..n {
+                for r in 0..rows {
+                    let weight = if r % 2 == 0 { -8.0 } else { 7.0 };
+                    let value = if t % 2 == 0 { -128.0 } else { 127.0 };
+                    assert_eq!(
+                        out[t * rows + r],
+                        cols as f32 * weight * value,
+                        "{ty:?} t{t} r{r}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Both Q4_0 layouts without DotProd against the scalar reference, bit for
+/// bit. Uses no DotProd instruction, so it also runs on the CPUs it is for.
+#[test]
+fn q4_0_without_dotprod_matches_scalar() {
+    let no_dot = Aarch64::new(features(true, false, true, false));
+    let mut rng = Rng::new(0x5D45);
+    for &(rows, cols) in &[(3usize, 32usize), (13, 96), (64, 256), (37, 1024)] {
+        let plain = make_weights(GgmlType::Q4_0, rows, cols, &mut rng);
+        let mut packed = plain.clone();
+        let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
+        assert!(compute::repack_q4_0x4(
+            &mut packed,
+            rows,
+            cols,
+            0..rows / 4,
+            &mut scratch
+        ));
+        let plain = WeightMatrix::new(GgmlType::Q4_0, rows, cols, &plain).unwrap();
+        let packed = WeightMatrix::new(GgmlType::Q4_0x4, rows, cols, &packed).unwrap();
+        for tokens in [1usize, 2, 4, 7, 17] {
+            let x: Vec<f32> = (0..tokens * cols).map(|_| rng.sym(1.0)).collect();
+            let qrow = cols / QK * Q8_0_BLOCK_BYTES;
+            let mut xq = vec![0u8; tokens * qrow];
+            for (x, xq) in x.chunks_exact(cols).zip(xq.chunks_exact_mut(qrow)) {
+                backend_scalar::quantize_row_q8_0(x, xq);
+            }
+            for range in [0..rows, 1..rows, rows / 2..rows] {
+                let run = |backend: &dyn Backend, w: &WeightMatrix<'_>| {
+                    let mut out = vec![0f32; tokens * range.len()];
+                    backend.matmul(w, &x, Some(&xq), None, tokens, range.clone(), &mut out);
+                    out.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                };
+                let want = run(&backend_scalar::Scalar, &plain);
+                assert_eq!(run(&no_dot, &plain), want, "plain {rows}x{cols} t{tokens}");
+                assert_eq!(
+                    run(&no_dot, &packed),
+                    want,
+                    "packed {rows}x{cols} t{tokens}"
+                );
+            }
+        }
+    }
+}
+
 /// G2 differential gate: the register-blocked Q4_0x4 GEMM must be
 /// bit-identical to the legacy per-token kernel, the plain Q4_0 kernel,
 /// scalar Q4_0x4 and the no-DotProd fallback for every token count, aligned

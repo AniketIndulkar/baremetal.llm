@@ -18,7 +18,7 @@ verbatim. Every method checks `self.features.<flag>` (and
 | Path | Selected when | Kernels using it |
 |---|---|---|
 | scalar fallback | non-AArch64 target, or `features.neon == false` | all methods delegate to `backend_scalar::Scalar` |
-| `aarch64-neon` | `neon` | F32/F16 GEMV (F16 widened in software), Q8_0/Q4_0 GEMV (widening multiply), `quantize_row_q8_0`, `quantize_row_q8_k`, `rmsnorm`, `softmax`, `dot`, `silu_mul`; K matvec/matmul fall back to scalar without DotProd |
+| `aarch64-neon` | `neon` | F32/F16 GEMV (F16 widened in software), Q8_0/Q4_0 GEMV (widening multiply), Q4_0x4 GEMV/GEMM (`q4_nodot.rs`, `i16` sums), `quantize_row_q8_0`, `quantize_row_q8_k`, `rmsnorm`, `softmax`, `dot`, `silu_mul`; K matvec/matmul fall back to scalar without DotProd |
 | `aarch64-neon-dotprod` | `neon + dotprod` | Q8_0×Q8_0 and Q4_0×Q8_0 GEMV use `SDOT`; Q4_K/Q5_K/Q6_K×Q8_K GEMV/GEMM use the SDOT K kernels; other kernels as NEON |
 | `aarch64-neon-fp16` | `neon + fp16` | F16 GEMV widens half weights with hardware `FCVTL`/`FCVTL2` before NEON FMA |
 | `aarch64-neon-dotprod-fp16` | all three | combination of the above |
