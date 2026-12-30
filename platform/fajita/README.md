@@ -33,6 +33,12 @@ The rows without a clock ran at the bootloader's 825 MHz.
   entry, and one clock register (see "Clock and heat"). It reads the volume up button from the power chip. With the
   sound processor's firmware and a speech model it also listens: see "Talk to it".
 
+## How it works
+
+The path of a spoken question, and what each file does:
+
+![Map of the kernel. Start: a computer sends it, then entry.S, main.rs and stage2.rs run. fastboot.rs waits for the button or the cable. Listen, think, show, then it waits again.](overview.svg)
+
 ## Try it
 
 Developed on an Apple-silicon Mac; the test machine needs one, the rest was not tried elsewhere. You need Rust, `adb`,

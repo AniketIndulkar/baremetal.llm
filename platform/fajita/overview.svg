@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 896 872" width="896" height="872" role="img" aria-labelledby="n d" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<title id="n">AI on bare metal: the whole kernel in one picture</title>
+<desc id="d">Start: a computer sends the kernel, then entry.S, main.rs and stage2.rs run. fastboot.rs waits for the button or the cable. Listen: button, voice, codec, slim, adsp. Think: model.rs and the engine. Show: board, screen, record. Then it waits again. hw, memory, cores, clock, speed and log are used throughout.</desc>
+<style>.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>
+<defs><marker id="a" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#b1bac4"/></marker></defs>
+<rect width="896" height="872" rx="14" fill="#0d1117"/>
+<text x="30" y="44" font-size="22" fill="#f0f6fc" font-weight="600">AI on bare metal: the whole kernel in one picture</text>
+<text x="30" y="68" font-size="14" fill="#b1bac4">OnePlus 6T, without Android or Linux. Hold volume up, speak, let go: your words appear in yellow, the answer in white.</text>
+<text x="30" y="106" font-size="13" fill="#e3b341" font-weight="600">1  START</text>
+<rect x="30" y="118" width="188" height="82" rx="10" fill="#161b22" stroke="#3d444d" stroke-dasharray="5 4"/>
+<text x="44" y="143" font-size="15" fill="#f0f6fc" class="m" font-weight="600">Computer</text>
+<text x="44" y="161" font-size="13" fill="#b1bac4">sends the kernel, then</text>
+<text x="44" y="178" font-size="13" fill="#b1bac4">the model, by USB cable</text>
+<path d="M220 159H242" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<rect x="246" y="118" width="188" height="82" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="260" y="143" font-size="15" fill="#f0f6fc" class="m" font-weight="600">entry.S</text>
+<text x="260" y="161" font-size="13" fill="#b1bac4">the very first</text>
+<text x="260" y="178" font-size="13" fill="#b1bac4">instructions</text>
+<path d="M436 159H458" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<rect x="462" y="118" width="188" height="82" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="476" y="143" font-size="15" fill="#f0f6fc" class="m" font-weight="600">main.rs</text>
+<text x="476" y="161" font-size="13" fill="#b1bac4">checks the phone, sets</text>
+<text x="476" y="178" font-size="13" fill="#b1bac4">a safety timer</text>
+<path d="M652 159H674" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<rect x="678" y="118" width="188" height="82" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="692" y="143" font-size="15" fill="#f0f6fc" class="m" font-weight="600">stage2.rs</text>
+<text x="692" y="161" font-size="13" fill="#b1bac4">makes memory fast,</text>
+<text x="692" y="178" font-size="13" fill="#b1bac4">wakes all 8 cores</text>
+<path d="M772 202V234" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<text x="30" y="228" font-size="13" fill="#e3b341" font-weight="600">2  WAIT</text>
+<rect x="30" y="240" width="836" height="76" rx="10" fill="#161b22" stroke="#e3b341"/>
+<text x="46" y="268" font-size="15" fill="#f0f6fc" class="m" font-weight="600">fastboot.rs</text>
+<text x="46" y="286" font-size="13" fill="#b1bac4">The main loop: looks at the button and the cable, many times a second,</text>
+<text x="46" y="303" font-size="13" fill="#b1bac4">and hands out the work. After 15 quiet minutes Android comes back.</text>
+<rect x="640" y="252" width="212" height="52" rx="10" fill="#0d1117" stroke="#3d444d"/>
+<text x="654" y="273" font-size="15" fill="#f0f6fc" class="m" font-weight="600">usb.rs</text>
+<text x="654" y="291" font-size="13" fill="#b1bac4">talks over the cable</text>
+<path d="M160 318V362" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<text x="172" y="345" font-size="13" fill="#b1bac4">button held</text>
+<path d="M736 364V322" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<text x="724" y="345" font-size="13" fill="#b1bac4" text-anchor="end">done: wait again</text>
+<rect x="30" y="366" width="260" height="282" rx="10" fill="#161b22" stroke="#79c0ff"/>
+<text x="46" y="393" font-size="13" fill="#79c0ff" font-weight="600">3  LISTEN</text>
+<rect x="318" y="366" width="260" height="282" rx="10" fill="#161b22" stroke="#d2a8ff"/>
+<text x="334" y="393" font-size="13" fill="#d2a8ff" font-weight="600">4  THINK</text>
+<rect x="606" y="366" width="260" height="282" rx="10" fill="#161b22" stroke="#7ee787"/>
+<text x="622" y="393" font-size="13" fill="#7ee787" font-weight="600">5  SHOW</text>
+<text x="46" y="421" font-size="15" fill="#f0f6fc" class="m" font-weight="600">button.rs</text>
+<text x="46" y="439" font-size="13" fill="#b1bac4">is volume up held?</text>
+<text x="46" y="467" font-size="15" fill="#f0f6fc" class="m" font-weight="600">voice.rs</text>
+<text x="46" y="485" font-size="13" fill="#b1bac4">collects the sound, makes it louder</text>
+<text x="46" y="513" font-size="15" fill="#f0f6fc" class="m" font-weight="600">codec.rs</text>
+<text x="46" y="531" font-size="13" fill="#b1bac4">sets up the audio chip and microphone</text>
+<text x="46" y="559" font-size="15" fill="#f0f6fc" class="m" font-weight="600">slim.rs</text>
+<text x="46" y="577" font-size="13" fill="#b1bac4">the two wires to that chip</text>
+<text x="46" y="605" font-size="15" fill="#f0f6fc" class="m" font-weight="600">adsp.rs</text>
+<text x="46" y="623" font-size="13" fill="#b1bac4">starts the sound processor</text>
+<text x="334" y="421" font-size="15" fill="#f0f6fc" class="m" font-weight="600">model.rs</text>
+<text x="334" y="439" font-size="13" fill="#b1bac4">Loads the model. For speech it runs</text>
+<text x="334" y="456" font-size="13" fill="#b1bac4">twice: to write down what you said,</text>
+<text x="334" y="473" font-size="13" fill="#b1bac4">then to answer it, token by token.</text>
+<rect x="330" y="494" width="236" height="138" rx="10" fill="#0d1117" stroke="#3d444d" stroke-dasharray="5 4"/>
+<text x="344" y="519" font-size="15" fill="#f0f6fc" class="m" font-weight="600">The engine</text>
+<text x="344" y="537" font-size="13" fill="#b1bac4">the maths of the model,</text>
+<text x="344" y="554" font-size="13" fill="#b1bac4">mostly by quanliew28</text>
+<text x="344" y="580" font-size="12.5" fill="#b1bac4" class="m">crates/inference-core</text>
+<text x="344" y="598" font-size="12.5" fill="#b1bac4" class="m">crates/tokenizer</text>
+<text x="344" y="616" font-size="12.5" fill="#b1bac4" class="m">backends/aarch64</text>
+<text x="622" y="421" font-size="15" fill="#f0f6fc" class="m" font-weight="600">board.rs</text>
+<text x="622" y="439" font-size="13" fill="#b1bac4">decides what goes where</text>
+<text x="622" y="467" font-size="15" fill="#f0f6fc" class="m" font-weight="600">screen.rs</text>
+<text x="622" y="485" font-size="13" fill="#b1bac4">turns letters into pixels</text>
+<text x="622" y="513" font-size="15" fill="#f0f6fc" class="m" font-weight="600">record.rs</text>
+<text x="622" y="531" font-size="13" fill="#b1bac4">films the screen for videos</text>
+<path d="M292 476H314" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<path d="M580 476H602" fill="none" stroke="#b1bac4" stroke-width="2" marker-end="url(#a)"/>
+<text x="30" y="682" font-size="13" fill="#e3b341" font-weight="600">ALWAYS THERE</text>
+<rect x="30" y="694" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="46" y="717" font-size="15" fill="#f0f6fc" class="m" font-weight="600">hw.rs</text>
+<text x="46" y="735" font-size="13" fill="#b1bac4">safety timer, time, restart</text>
+<rect x="318" y="694" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="334" y="717" font-size="15" fill="#f0f6fc" class="m" font-weight="600">memory.rs</text>
+<text x="334" y="735" font-size="13" fill="#b1bac4">which memory is ours</text>
+<rect x="606" y="694" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="622" y="717" font-size="15" fill="#f0f6fc" class="m" font-weight="600">cores.rs</text>
+<text x="622" y="735" font-size="13" fill="#b1bac4">starts the cores, finds the fast ones</text>
+<rect x="30" y="760" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="46" y="783" font-size="15" fill="#f0f6fc" class="m" font-weight="600">clock.rs</text>
+<text x="46" y="801" font-size="13" fill="#b1bac4">faster for work, slower when hot</text>
+<rect x="318" y="760" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="334" y="783" font-size="15" fill="#f0f6fc" class="m" font-weight="600">speed.rs</text>
+<text x="334" y="801" font-size="13" fill="#b1bac4">measures speed and heat</text>
+<rect x="606" y="760" width="260" height="56" rx="10" fill="#161b22" stroke="#3d444d"/>
+<text x="622" y="783" font-size="15" fill="#f0f6fc" class="m" font-weight="600">log.rs</text>
+<text x="622" y="801" font-size="13" fill="#b1bac4">keeps a diary of what happened</text>
+<text x="30" y="848" font-size="13" fill="#b1bac4">All files are in platform/fajita/src, except the engine and the computer’s scripts (tools/fajita).</text>
+</svg>
