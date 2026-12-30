@@ -75,20 +75,23 @@ impl PlaybackConfig {
     pub const TERTIARY_MI2S: u16 = 0x1004;
 }
 
-/// Sound in, from a codec DMA port: 16 bits, [`RATE`].
+/// Sound in, from a codec DMA or a SLIMbus port: 16 bits, [`RATE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureConfig {
     /// The DSP's number of the port.
     pub port: u16,
     /// 1 or 2.
     pub channels: u8,
-    /// Which channels of the port are live, a bit each.
+    /// Which channels of the port are live, a bit each. On a SLIMbus port, bit
+    /// n is the bus's channel 128 + n.
     pub mask: u16,
 }
 
 impl CaptureConfig {
     /// `TX_CDC_DMA_TX_3`: the microphones' decimators.
     pub const TX_CDC_DMA_TX_3: u16 = 0xb037;
+    /// `SLIMBUS_0_TX`: from a codec on the SLIMbus.
+    pub const SLIMBUS_0_TX: u16 = 0x4001;
 }
 
 /// Names a sequence that was started.

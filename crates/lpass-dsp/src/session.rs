@@ -257,7 +257,7 @@ impl<T: Transport, M: DspMemory> Session<T, M> {
                 let s = self.stream(side);
                 let payload = match (&s.play, &s.record) {
                     (Some(p), _) => q6::i2s_config(p),
-                    (None, Some(r)) => q6::codec_dma_config(r),
+                    (None, Some(r)) => q6::capture_config(r),
                     (None, None) => return None,
                 };
                 (SVC_AFE, 0, q6::AFE_PORT_SET_PARAM, payload)

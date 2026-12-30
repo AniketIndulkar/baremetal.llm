@@ -3,13 +3,16 @@
 //! buffer, in a match register and a context nobody uses, and puts both back.
 //! Anything set up for the stream already is a surprise, and is left alone.
 
-/// The DSP's audio stream (`qcom,msm-audio-ion`).
+/// The audio stream of alioth's DSP (`qcom,msm-audio-ion`).
 pub const STREAM: u32 = 0x1801;
 /// Where our buffer is in the stream's addresses.
-const IOVA: u64 = 0x1000_0000;
+pub const IOVA: u64 = 0x1000_0000;
 /// What the DSP is told: the stream's low four bits in bits 32 to 35
 /// (`qcom,smmu-sid-mask`).
-pub const DSP_ADDRESS: u64 = IOVA | (STREAM as u64 & 0xf) << 32;
+pub const DSP_ADDRESS: u64 = dsp_address(STREAM);
+pub const fn dsp_address(stream: u32) -> u64 {
+    IOVA | (stream as u64 & 0xf) << 32
+}
 /// Entries of the three tables.
 pub const TABLE_ENTRIES: usize = 3 * 512;
 /// Most pages one buffer has.
@@ -43,8 +46,13 @@ const MAIR0: u32 = 0xf404_ff44;
 const PTE: u64 = 3 | 1 << 6 | 2 << 8 | 1 << 10 | 1 << 11;
 const POLLS: u32 = 100_000;
 
-/// The SMMU's register window of 1 MiB.
+/// The SMMU's register window.
 pub trait Regs {
+    /// The stream to give our tables.
+    const STREAM: u32 = STREAM;
+    /// Bytes of the window.
+    const SIZE: u32 = 0x10_0000;
+
     fn read(&mut self, at: u32) -> u32;
     fn write(&mut self, at: u32, value: u32);
 }
@@ -104,14 +112,14 @@ const KEPT: [u32; 10] = [
     CB_SCTLR,
 ];
 
-fn find(r: &mut impl Regs) -> Result<Attached, SmmuError> {
+fn find<R: Regs>(r: &mut R) -> Result<Attached, SmmuError> {
     let (idr0, idr1) = (r.read(IDR0), r.read(IDR1));
     let page: u32 = if idr1 >> 31 != 0 { 0x1_0000 } else { 0x1000 };
     let pages = 2u32 << ((idr1 >> 28) & 7);
     let (matches, contexts) = ((idr0 & 0xff).min(128), idr1 & 0xff);
     // On, extended ids off, and a stream without an entry faults.
     if r.read(SCR0) & (1 << 10 | 1 << 3 | 1) != 1 << 10
-        || u64::from(pages) * u64::from(page) * 2 != 0x10_0000
+        || u64::from(pages) * u64::from(page) * 2 != u64::from(R::SIZE)
     {
         return Err(SmmuError::Geometry);
     }
@@ -127,7 +135,7 @@ fn find(r: &mut impl Regs) -> Result<Attached, SmmuError> {
             used[(s2cr & 0xff) as usize] = true;
         }
         let mask = (smr >> 16) & 0x7fff;
-        if ((smr & 0x7fff) ^ STREAM) & !mask == 0 {
+        if ((smr & 0x7fff) ^ R::STREAM) & !mask == 0 {
             return Err(SmmuError::Taken);
         }
     }
@@ -158,7 +166,7 @@ fn forget(r: &mut impl Regs, a: &Attached) -> bool {
 
 /// Sends the stream through the tables at physical address `tables`, which the
 /// caller has built and cleaned from the caches.
-pub fn attach(r: &mut impl Regs, tables: u64) -> Result<Attached, SmmuError> {
+pub fn attach<R: Regs>(r: &mut R, tables: u64) -> Result<Attached, SmmuError> {
     let mut a = find(r)?;
     for (old, at) in a.old.iter_mut().zip(KEPT) {
         *old = r.read(a.bank + at);
@@ -179,9 +187,9 @@ pub fn attach(r: &mut impl Regs, tables: u64) -> Result<Attached, SmmuError> {
     let clean = forget(r, &a);
     r.write(a.bank + CB_SCTLR, SCTLR_ON);
     r.write(S2CR + 4 * a.matching, a.context);
-    r.write(SMR + 4 * a.matching, 1 << 31 | STREAM);
+    r.write(SMR + 4 * a.matching, 1 << 31 | R::STREAM);
     let took = clean
-        && r.read(SMR + 4 * a.matching) == 1 << 31 | STREAM
+        && r.read(SMR + 4 * a.matching) == 1 << 31 | R::STREAM
         && r.read(S2CR + 4 * a.matching) & 0x300ff == a.context
         && r.read(a.bank + CB_SCTLR) & 1 != 0
         && r.read(a.bank + CB_TTBR0) == root as u32;

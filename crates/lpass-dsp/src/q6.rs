@@ -20,6 +20,9 @@ pub const AFE_DEVOTE: u32 = 0x0001_00f6;
 const MODULE_DEV_INTERFACE: u32 = 0x0001_020c;
 const PARAM_I2S: u32 = 0x0001_020d;
 const PARAM_CODEC_DMA: u32 = 0x0001_02b8;
+const PARAM_SLIMBUS: u32 = 0x0001_0212;
+/// The numbers of the SLIMbus ports.
+const SLIMBUS_PORTS: core::ops::Range<u16> = 0x4000..0x4100;
 const MODULE_CLOCK: u32 = 0x0001_028f;
 const PARAM_CLOCK: u32 = 0x0001_0290;
 
@@ -164,7 +167,34 @@ pub fn i2s_config(c: &PlaybackConfig) -> Vec<u8> {
     port_param(c.port, MODULE_DEV_INTERFACE, PARAM_I2S, &data)
 }
 
-pub fn codec_dma_config(c: &CaptureConfig) -> Vec<u8> {
+/// The port a recording comes from, by its kind.
+pub fn capture_config(c: &CaptureConfig) -> Vec<u8> {
+    if SLIMBUS_PORTS.contains(&c.port) {
+        slimbus_config(c)
+    } else {
+        codec_dma_config(c)
+    }
+}
+
+fn slimbus_config(c: &CaptureConfig) -> Vec<u8> {
+    let mut map = [0; 8];
+    let live = (0..16).filter(|n| c.mask >> n & 1 != 0);
+    for (slot, n) in map.iter_mut().zip(live) {
+        *slot = 128 + n;
+    }
+    let data = Out::new()
+        .w(1)
+        .h(0) // The first of the chip's buses.
+        .h(16)
+        .h(0)
+        .h(c.channels.into())
+        .b(&map)
+        .w(RATE)
+        .0;
+    port_param(c.port, MODULE_DEV_INTERFACE, PARAM_SLIMBUS, &data)
+}
+
+fn codec_dma_config(c: &CaptureConfig) -> Vec<u8> {
     let data = Out::new()
         .w(1)
         .w(RATE)
@@ -321,5 +351,13 @@ mod tests {
         assert_eq!(&i2s[..4], &[4, 0x10, 32, 0]);
         assert_eq!(i2s[34], 2, "data line SD1");
         assert_eq!(&vote(3, b"LPASS_HW_MACRO")[4..], b"LPASS_H\0");
+        let bus = capture_config(&CaptureConfig {
+            port: CaptureConfig::SLIMBUS_0_TX,
+            channels: 2,
+            mask: 0b101,
+        });
+        assert_eq!(bus.len(), 16 + 12 + 24);
+        assert_eq!(bus[20..24], PARAM_SLIMBUS.to_le_bytes());
+        assert_eq!(bus[40..44], [128, 130, 0, 0]);
     }
 }

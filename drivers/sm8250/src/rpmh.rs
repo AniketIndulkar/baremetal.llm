@@ -176,7 +176,8 @@ impl ArcLevels {
 }
 
 /// Looks up an ARC resource (`"gfx.lvl"`, `"cx.lvl"`, `"mx.lvl"`). Its aux
-/// data is a list of 16-bit levels, starting at 0 (off) and padded with 0.
+/// data is a list of 16-bit levels, starting at 0 (off) and padded with 0. Two
+/// steps may have the same level (the OnePlus 6T: 0, 16, 16, 256, 384).
 pub fn cmd_db_levels(
     size: usize,
     mut read: impl FnMut(usize) -> u8,
@@ -205,7 +206,7 @@ pub fn cmd_db_levels(
         .iter()
         .rposition(|&l| l != 0)
         .ok_or(RpmhError::CmdDbInvalid)?;
-    if used[0] != 0 || !used[..=last].is_sorted_by(|a, b| a < b) {
+    if used[0] != 0 || !used[..=last].is_sorted() {
         return Err(RpmhError::CmdDbInvalid);
     }
     out.count = last + 1;

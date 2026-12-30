@@ -12,6 +12,7 @@ pub mod glink;
 pub mod mdt;
 pub mod q6;
 pub mod qmp;
+pub mod qrtr;
 pub mod scm;
 pub mod session;
 pub mod shared;

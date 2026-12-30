@@ -6,15 +6,16 @@ use core::fmt;
 use crate::apr::{self, SVC_CORE};
 use crate::glink::{self, Glink};
 use crate::mdt::{self, Plan};
+use crate::qrtr::{Router, Server};
 use crate::session::Transport;
 use crate::shared::{Shared, SMEM_SIZE};
 use crate::{q6, qmp, scm, smem, smp2p};
 
-/// The memory the device tree reserves for the DSP (`pil_adsp_region`).
+/// The memory alioth's device tree reserves for the DSP (`pil_adsp_region`).
 pub const MEMORY_BASE: u64 = 0x8bb0_0000;
 pub const MEMORY_SIZE: u32 = 0x250_0000;
 
-/// Where the shared memory is (`qcom,smem`).
+/// Where alioth's shared memory is (`qcom,smem`).
 pub const SMEM_BASE: u64 = 0x8090_0000;
 /// The last step.
 pub const STEPS: u8 = 8;
@@ -26,6 +27,12 @@ const STOP_MS: u64 = 2_000;
 
 /// What the steps touch. Every method is bounded.
 pub trait Hw: Shared {
+    /// The memory the phone's device tree reserves for the DSP.
+    const MEMORY_BASE: u64 = MEMORY_BASE;
+    const MEMORY_SIZE: u32 = MEMORY_SIZE;
+    /// Where the phone's shared memory is.
+    const SMEM_BASE: u64 = SMEM_BASE;
+
     fn now_ms(&mut self) -> u64;
     fn pause_us(&mut self, us: u32);
     /// A line of the log: what is about to be touched, and what was found.
@@ -81,6 +88,7 @@ pub struct Dsp<H> {
     descriptor: u32,
     theirs: Option<u32>,
     glink: Option<Glink>,
+    router: Router,
     listening: bool,
     rails: bool,
     loaded: bool,
@@ -99,6 +107,7 @@ impl<H: Hw> Dsp<H> {
             descriptor: 0,
             theirs: None,
             glink: None,
+            router: Router::default(),
             listening: false,
             rails: false,
             loaded: false,
@@ -155,9 +164,10 @@ impl<H: Hw> Dsp<H> {
 
     fn look(&mut self) -> Result<(), &'static str> {
         self.say(format_args!(
-            "about to read the device tree and the shared memory at 0x80900000; nothing is written"
+            "about to read the device tree and the shared memory at {:#x}; nothing is written",
+            H::SMEM_BASE
         ));
-        if !self.hw.reserved(MEMORY_BASE, MEMORY_SIZE.into()) {
+        if !self.hw.reserved(H::MEMORY_BASE, H::MEMORY_SIZE.into()) {
             return Err("the DSP's memory is not reserved by the boot device tree");
         }
         let p = smem::partition(&mut self.hw, smem::APPS, smem::ADSP)
@@ -176,7 +186,7 @@ impl<H: Hw> Dsp<H> {
         self.say(format_args!(
             "about to check the image's headers; no hardware"
         ));
-        let plan = mdt::plan(image.mdt, MEMORY_BASE as u32, MEMORY_SIZE)
+        let plan = mdt::plan(image.mdt, H::MEMORY_BASE as u32, H::MEMORY_SIZE)
             .map_err(|_| "the image's header is not understood or does not fit")?;
         for s in &plan.segments {
             let data = segment(image, s.index);
@@ -197,8 +207,8 @@ impl<H: Hw> Dsp<H> {
     fn give(&mut self, image: Image<'_>) -> Result<(), &'static str> {
         let plan = self.plan.as_ref().ok_or("no checked image")?;
         let (size, relocatable) = (plan.size, plan.relocatable);
-        if !self.hw.uncached(SMEM_BASE, SMEM_SIZE.into())
-            || !self.hw.uncached(MEMORY_BASE, MEMORY_SIZE.into())
+        if !self.hw.uncached(H::SMEM_BASE, SMEM_SIZE.into())
+            || !self.hw.uncached(H::MEMORY_BASE, H::MEMORY_SIZE.into())
         {
             return Err("the kernel maps the shared or the DSP's memory cached");
         }
@@ -211,7 +221,7 @@ impl<H: Hw> Dsp<H> {
             .ok_or("no memory for the header")?;
         self.secure(&scm::init_image(at))?;
         if relocatable {
-            self.secure(&scm::mem_setup(MEMORY_BASE, size.into()))?;
+            self.secure(&scm::mem_setup(H::MEMORY_BASE, size.into()))?;
         }
         self.loaded = true;
         Ok(())
@@ -235,8 +245,9 @@ impl<H: Hw> Dsp<H> {
             return Err("the secure world has not taken the header");
         }
         self.say(format_args!(
-            "about to write {:#x} bytes at {MEMORY_BASE:#x} and read them back",
-            plan.size
+            "about to write {:#x} bytes at {:#x} and read them back",
+            plan.size,
+            H::MEMORY_BASE
         ));
         for s in &plan.segments {
             let data = if s.file_size == 0 {
@@ -298,7 +309,7 @@ impl<H: Hw> Dsp<H> {
             return Err("the image or the items are not in place");
         }
         self.say(format_args!(
-            "about to listen on IPCC (0x408000), ask RPMh for lcx and lmx, tell AOSS (0x0c300000), \
+            "about to listen for the DSP's doorbells, ask RPMh for its rails, tell AOSS (0x0c300000), \
              and ask the secure world to authenticate and start the DSP"
         ));
         self.hw.listen(true);
@@ -422,6 +433,49 @@ impl<H: Hw> Dsp<H> {
         None
     }
 
+    /// The services the DSP has told of so far.
+    pub fn servers(&mut self) -> &[Server] {
+        self.pump();
+        self.router.servers()
+    }
+
+    /// Asks one of them, and waits for its answer at most `ms`.
+    pub fn request(
+        &mut self,
+        service: u32,
+        message: u16,
+        fields: &[(u8, &[u8])],
+        ms: u64,
+    ) -> Result<(), &'static str> {
+        let end = self.hw.now_ms() + ms;
+        let mut asked = None;
+        for _ in 0..ms.saturating_mul(2) {
+            self.pump();
+            if asked.is_none() {
+                if let Some(server) = self.router.find(service) {
+                    self.token += 1;
+                    let transaction = self.token as u16;
+                    self.router.ask(server, transaction, message, fields);
+                    asked = Some(transaction);
+                }
+            } else if let Some(answer) = asked.and_then(|t| self.router.answer(t, message)) {
+                if answer != 0 {
+                    self.say(format_args!("service {service:#x} refuses: {answer:#x}"));
+                    return Err("the DSP's service refused");
+                }
+                return Ok(());
+            }
+            if self.hw.now_ms() > end || !self.alive() {
+                break;
+            }
+            self.hw.pause_us(500);
+        }
+        Err(match asked {
+            None => "the DSP does not have that service",
+            Some(_) => "the DSP's service does not answer",
+        })
+    }
+
     /// Takes what the DSP has sent: SMP2P's words, GLINK's messages.
     fn pump(&mut self) {
         if let Some(theirs) = self.theirs {
@@ -436,9 +490,15 @@ impl<H: Hw> Dsp<H> {
                 if self.apr.len() < glink::MAX_WAITING {
                     self.apr.push_back(m.data);
                 }
-            } else if let Some(hello) = glink::qrtr_answer(&m.data) {
-                glink.send(&mut self.hw, glink::QRTR, &hello);
+            } else {
+                self.router.take(&m.data);
             }
+        }
+        while let Some(packet) = self.router.next_out() {
+            if !glink.send(&mut self.hw, glink::QRTR, packet) {
+                break;
+            }
+            self.router.sent();
         }
         if glink.take_ring() {
             self.hw.ring(0);
@@ -449,6 +509,7 @@ impl<H: Hw> Dsp<H> {
     /// for given back. True when nothing is left running.
     pub fn stop(&mut self) -> bool {
         self.glink = None;
+        self.router = Router::default();
         self.apr.clear();
         if self.started {
             self.say(format_args!(
