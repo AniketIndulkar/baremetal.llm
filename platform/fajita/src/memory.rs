@@ -6,7 +6,7 @@ use platform_qemu_virt::fdt::{FdtInfo, MemoryRegion};
 use platform_qemu_virt::heap;
 use platform_qemu_virt::worker::BMLLM_SECONDARY_MMU;
 
-use crate::{hw, screen, speed, usb};
+use crate::{adsp, button, hw, screen, speed, usb};
 
 const BLOCK: u64 = 2 << 20;
 const GIB: u64 = 1 << 30;
@@ -150,16 +150,21 @@ pub fn init(info: &FdtInfo, usb: bool) -> usize {
     shared as usize
 }
 
-/// Maps the USB port's registers, and the last free block below 4 GB (not
-/// every part of the port is sure to reach higher) without caches.
+/// Maps the registers of the USB port, the clocks, the button and the audio
+/// DSP, that one's memory, and the last free block below 4 GB (not every part
+/// of the port is sure to reach higher) without caches.
 fn map_usb(free: &mut [MemoryRegion]) -> u64 {
     let ports = [usb::CORE, usb::SMMU, usb::PHY];
-    for device in ports.into_iter().chain(speed::DEVICES) {
+    let others = speed::DEVICES
+        .into_iter()
+        .chain(button::DEVICES)
+        .chain(adsp::devices());
+    for device in ports.into_iter().chain(others) {
         map(device as u64 & !(BLOCK - 1), DEVICE);
     }
     // SAFETY: as in `map`.
     unsafe {
-        for page in usb::GCC_PAGES {
+        for page in usb::GCC_PAGES.into_iter().chain([adsp::GCC_PAGE]) {
             L3.0[page / 4096] = page as u64 | DEVICE | TABLE;
         }
         L2[0].0[0] = &raw const L3 as u64 | TABLE;

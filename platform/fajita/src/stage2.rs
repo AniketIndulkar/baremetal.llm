@@ -8,7 +8,7 @@ use platform_qemu_virt::heap;
 use platform_qemu_virt::worker::{self, WorkerPool};
 
 use crate::log::log;
-use crate::model::{self, rate};
+use crate::model::{self, rate, Ask};
 use crate::screen::*;
 use crate::{cores, count_down, fastboot, hw, memory, Page};
 
@@ -52,7 +52,8 @@ pub fn run(info: &FdtInfo, arguments: &str, hold: u64) -> ! {
     let work = || {
         worker::set_participants(fast);
         if usb {
-            fastboot::run(Page(page.0), shared, arguments, hold);
+            let reserved = &info.reserved[..info.reserved_count];
+            fastboot::run(Page(page.0), shared, arguments, hold, reserved);
         }
         // The model the bootloader loaded, else the one built in.
         let (bytes, question) = if model.is_empty() {
@@ -133,7 +134,14 @@ fn main_program(mut page: Page, bytes: &mut [u8], question: &str, arguments: &st
             true
         };
         let pool = WorkerPool::new();
-        model.answer(&pool, &question, limit, seconds, &mut step, &mut show)
+        model.answer(
+            &pool,
+            Ask::Text(&question),
+            limit,
+            seconds,
+            &mut step,
+            &mut show,
+        )
     });
     page.0 = status;
     fill(0, status, WIDTH, 38, BLACK);

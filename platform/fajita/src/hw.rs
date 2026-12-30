@@ -158,6 +158,7 @@ pub fn psci_version() -> i64 {
 /// Restarts the phone. If the firmware refuses, the watchdog does it.
 pub fn reset() -> ! {
     crate::clock::rest();
+    crate::adsp::quiesce();
     smc(0x8400_0009);
     loop {
         core::hint::spin_loop();

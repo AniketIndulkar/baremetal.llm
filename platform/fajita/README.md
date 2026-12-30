@@ -30,7 +30,8 @@ The rows without a clock ran at the bootloader's 825 MHz.
   `0xac300000`, the memory Android reserves for that.
 - **Stage 2 over USB** (`fajita.usb=1`) takes the model and the questions from a computer instead: the phone acts as a
   fastboot device named `bmllm-fajita`. It also touches the USB controller, its PHY and that PHY's reset, its SMMU
-  entry, and one clock register (see "Clock and heat").
+  entry, and one clock register (see "Clock and heat"). It reads the volume up button from the power chip. With the
+  sound processor's firmware and a speech model it also listens: see "Talk to it".
 
 ## Try it
 
@@ -54,6 +55,36 @@ tools/fajita/phone.sh restart                  # back to Android
 
 On a phone that has never run this, start with `out/fajita-first-boot.img`, then `out/fajita-stage2.img`.
 
+## Talk to it
+
+Hold volume up, speak, let go: the phone writes what it heard in yellow and the answer below it in white. The microphone
+runs on the phone's own sound processor, and [LFM3-Omni 2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF) both understands the speech
+and answers; there is no voice in reply yet. Four spoken questions were tried on the phone on
+2026-12-30. The last, 2.3 s long, was written down 4.2 s after the button was let go, and its answer began after 5.1 s, at 5
+to 6 tokens a second. A cable is needed only to start it. After 15 minutes without a question Android comes back.
+
+You need two more things: the sound processor's firmware, which `firmware.py` takes out of LineageOS's zip for fajita, and
+the model in two files, `LFM3-Omni-2B-Q4_0.gguf` and its encoders `mmproj-LFM3-Omni-2B-Q4_0.gguf` (`docs/lfm3/`). The
+firmware is Qualcomm's: do not share it.
+
+```sh
+python3 -I tools/fajita/firmware.py lineage-22.2-...-fajita-signed.zip firmware/fajita/adsp
+tools/fajita/boot.sh out/fajita-usb.img
+tools/fajita/phone.sh sound                    # starts the sound processor and the microphone
+tools/fajita/phone.sh send models/lfm3/LFM3-Omni-2B-Q4_0.gguf
+tools/fajita/phone.sh send models/lfm3/mmproj-LFM3-Omni-2B-Q4_0.gguf
+```
+
+Then the screen says "hold VOLUME UP and speak". What is heard while the button is up is thrown away. The
+recording is gone after a restart, but the log is not always: it holds questions and answers as token numbers, which anyone
+with the model can read, in memory that Android may save as its last crash log. At most 30 seconds are taken.
+
+How the sound gets there: the firmware checks the DSP's files and starts it; we speak to it through shared memory. It
+powers the SLIMbus, over which the codec (WCD9340) sends the microphone's samples (`slim.rs`, `codec.rs`). The model
+needs 16 kHz and a loud signal, so `voice.rs` converts and raises it. Of the four microphone inputs, 3 and 4 hear speech
+when the phone lies on a table; 1 and 5 are silent. We use 4. The first quarter second after switching one on is a loud
+pop, so it stays on.
+
 ## The tools
 
 All are in `tools/fajita/`:
@@ -69,6 +100,8 @@ All are in `tools/fajita/`:
 - `tools/fajita/test-usb.sh [MODEL.gguf]` does the same for the USB image, with a pretended controller (`usb.c`) and the
   real `fastboot`.
 - `tools/fajita/phone.sh send MODEL.gguf`, `ask "QUESTION"`, `speed`, `log`, `restart` talk to the USB image on a phone.
+- `tools/fajita/phone.sh sound` starts the sound processor. `hear SECONDS` does what holding the button does;
+  `listen FILE.wav [INPUT [SECONDS [GAIN]]]` saves what one microphone hears.
 - `tools/fajita/phone.sh video FILE.mp4` saves the screen during all questions since the last video, in one take
   (`phone.sh clear` empties it first). The kernel keeps every change with its
   time (`record.rs`), the computer fetches it with `fastboot get_staged`, and `video.py` plays it at its real speed.

@@ -8,8 +8,11 @@
 
 extern crate alloc;
 
+mod adsp;
 mod board;
+mod button;
 mod clock;
+mod codec;
 mod cores;
 mod fastboot;
 mod hw;
@@ -18,9 +21,11 @@ mod memory;
 mod model;
 mod record;
 mod screen;
+mod slim;
 mod speed;
 mod stage2;
 mod usb;
+mod voice;
 
 use core::cell::UnsafeCell;
 use core::fmt::Arguments;

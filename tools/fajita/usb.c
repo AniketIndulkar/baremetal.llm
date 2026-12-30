@@ -5,24 +5,26 @@
 // It is stricter than the real thing: whatever the documents forbid ends the run with "USB RULE BROKEN". What it cannot
 // show is timing, and anything in which the real controller differs from its documents.
 //
-// VM_USB=PORT[,adopt|,translating|,off|,replug|,dead|,hot|,blind]
+// VM_USB=PORT[,adopt|,translating|,off|,replug|,dead|,hot|,blind|,held|,pin|,old|,mute]
 //   As on the phone, the bootloader leaves the controller on and its PHY asleep.
 //   adopt: the firmware left an SMMU entry for USB that lets it through; translating: one that does not (both: PHY awake)
 //   dead: the PHY never wakes up
+//   held: volume up is held from the start; pin: its pin is not an input; old: another version of the PMIC's arbiter;
+//   mute: the arbiter never answers. Signals USR1 and USR2 to this program press the button and let it go.
 //   off: the port has no power; replug: the cable is pulled and put back before every connection
-#include <mach/mach_time.h>
 #include <arpa/inet.h>
 #include <libkern/OSByteOrder.h>
 #include <libkern/OSCacheControl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <sys/socket.h>
 
 enum { GCC = 0x100000, PHY = 0x88e2000, CORE = 0xa600000, SMMU = 0x15000000, STREAM = 0x740, GROUPS = 76, BANKS = 45 };
 static struct {
     int port;
-    bool adopt, translating, off, replug, dead, hot, blind;
+    bool adopt, translating, off, replug, dead, hot, blind, pin, old, mute;
     uint32_t reg[0x400], general, hs, ss; // the controller from 0xc000, and its wrapper
     uint32_t smr[GROUPS], s2cr[GROUPS], cbar[BANKS], cba2r[BANKS], sctlr[BANKS];
     bool started, running;
@@ -166,25 +168,57 @@ static uint32_t command(int ep, uint32_t cmd, uint32_t p0, uint32_t p1) {
 
 // The clock of the fast cores and the heat it makes. With ",hot" full speed would lead to 200 degrees; with ",blind" a
 // sensor falls silent after a while of hurry. The kernel must never let either go on.
-static double tick; // seconds in a unit of hv_vcpu_get_exec_time
-static struct { uint32_t step; double heat, at, hurry, silent; } clk = {.heat = 35};
+static struct { uint32_t step; long looks, quick; double heat, at, hurry, silent; } clk = {.heat = 35};
 static const int MHZ[] = {825, 902, 979, 1056, 1209, 1286, 1363, 1459, 1536, 1612, 1689, 1766, 1843, 1920, 1996, 2092, 2169, 2246, 2323,
                           2400, 2476, 2553, 2707, 2803};
 enum { ALL_CORES = 22, STEPS = 24 };
-static void heat(hv_vcpu_t cpu) {
-    static hv_vcpu_t last; static double ran;
-    uint64_t ticks = 0; hv_vcpu_get_exec_time(cpu, &ticks);
-    double t = now(), goal = 35 + clk.step * (usb.hot ? 7.5 : 0.5), d = clk.at ? t - clk.at : 0, run = ticks * tick;
-    // A busy Mac may stop this machine for 50 ms, which no phone does: it only heats up while the core runs.
-    if (cpu == last && goal > clk.heat && run - ran < d) d = run - ran;
-    last = cpu; ran = run;
-    clk.heat += (goal - clk.heat) * (d > 1 ? 1 : d);
+static void heat(void) {
+    double t = now(), goal = 35 + clk.step * (usb.hot ? 7.5 : 0.5), d = clk.at ? t - clk.at : 0;
+    // A busy Mac may stop this machine for 50 ms, which no phone does, and it heats up far faster than one. So a look
+    // counts for 20 ms at most, and whether the kernel looks often enough is judged by most of its looks (heat_end).
+    if (clk.step && d > 1e-3) clk.looks++, clk.quick += d < 0.04;
+    if (d > 0.02) d = 0.02;
+    clk.heat += (goal - clk.heat) * d;
     clk.at = t;
     if (!clk.step) clk.hurry = 0;
     else if (!clk.hurry) clk.hurry = t;
     if (usb.blind && !clk.silent && clk.hurry && t - clk.hurry > 0.5) clk.silent = t;
     RULE(clk.heat < 80, "%.1f degrees", clk.heat);
     RULE(!clk.silent || !clk.step || t - clk.silent < 0.2, "in a hurry without a sensor");
+}
+
+static void heat_end(void) {
+    if (clk.looks) printf("looks at the heat: %ld, %ld of them within 40 ms\n", clk.looks, clk.quick);
+    // Only ",hot" works long enough to judge; the others mostly load a model, with few looks.
+    if (usb.hot && clk.quick * 2 < clk.looks) printf("USB RULE BROKEN: most looks at the heat come late\n");
+}
+
+// The volume button: a pin of the PMIC, which is reached through an arbiter (version 5). Only reading that pin is allowed.
+static struct { volatile sig_atomic_t down; uint32_t data; int busy; long looks; } button;
+enum { ARBITER = 0xc440000, OWNER = 0xc40a700, OBSERVER = 0xe600000, PIN = 203 };
+static void press(int signal) { button.down = signal == SIGUSR1; }
+
+static bool button_access(uint64_t at, bool writes, uint32_t *v) {
+    if (at >= ARBITER && at < ARBITER + 0x1100 && !writes) {
+        uint32_t o = at - ARBITER, n = (o - 0x900) / 4;
+        // The pin three times: for others before and after ours. And the same pin number of another PMIC.
+        *v = o == 0 ? (usb.old ? 0x30000000 : 0x50010000) : o < 0x900 ? 0 : n == PIN || n == 90 || n == 300 ? 0x0100c500 : n == 91 ? 0x0102c500 : n < 90 ? 0x01000100 + (n << 8) : 0;
+        return true;
+    }
+    if (at >= OWNER && at < OWNER + 4 * 512 && !writes) return *v = (at - OWNER) / 4 == PIN ? 0 : 3, true;
+    if (at < OBSERVER || at >= OBSERVER + 0x100000) return false;
+    uint32_t o = at - OBSERVER;
+    RULE(o / 0x80 == PIN, "PMIC channel %u is not the button's", o / 0x80);
+    if (writes) {
+        uint32_t reg = *v >> 4 & 0xff;
+        RULE(o % 0x80 == 0 && *v >> 27 == 1 && !(*v & 0x07fff00f), "PMIC command %#x at %#x is not a read of one byte", *v, o);
+        RULE(!button.busy, "PMIC command before the last one ended");
+        RULE(reg == 5 || reg == 0x10 || reg == 0x40 || reg == 0x46, "PMIC register %#x", reg);
+        button.data = reg == 5 ? 0x10 : reg == 0x10 ? !button.down : reg == 0x40 ? usb.pin : 0x80;
+        button.busy = 3; button.looks++;
+    } else if (o % 0x80 == 8) *v = usb.mute ? 0 : button.busy ? --button.busy == 0 : 1;
+    else { RULE(o % 0x80 == 0x18 && !button.busy, "PMIC answer read too early"); *v = button.data; }
+    return true;
 }
 
 // A register access of the kernel, with the lock held. False: nothing is there.
@@ -225,9 +259,10 @@ static bool usb_access(uint64_t at, bool writes, uint32_t *v, hv_vcpu_t cpu) {
         }
         return true;
     }
+    if (button_access(at, writes, v)) return true;
     // Clocks of the caches and cores, and the temperature sensors: only the step of the fast cores may be changed.
     if ((at >= 0x17d41000 && at < 0x17d46c00) || (at >= 0xc263000 && at < 0xc263200)) {
-        heat(cpu);
+        heat();
         if (writes) {
             RULE(at == 0x17d45800 + 0x920, "write to a clock or sensor, %#llx", at);
             RULE(*v < ALL_CORES && *v <= clk.step + 1, "step %u after %u", *v, clk.step);
@@ -492,8 +527,10 @@ static void usb_start(const char *how) {
     usb.port = atoi(how);
     usb.adopt = strstr(how, ",adopt"); usb.translating = strstr(how, ",translating");
     usb.off = strstr(how, ",off"); usb.dead = strstr(how, ",dead"); usb.replug = strstr(how, ",replug");
-    mach_timebase_info_data_t unit; mach_timebase_info(&unit); tick = unit.numer / 1e9 / unit.denom;
     usb.hot = strstr(how, ",hot"); usb.blind = strstr(how, ",blind");
+    usb.pin = strstr(how, ",pin"); usb.old = strstr(how, ",old"); usb.mute = strstr(how, ",mute");
+    button.down = strstr(how, ",held") != NULL;
+    signal(SIGUSR1, press); signal(SIGUSR2, press);
     usb.awake = usb.adopt || usb.translating;
     // What the bootloader leaves (numbers from the phone): a stopped controller, and an SMMU with a few devices in it, the last bank included.
     R(0xc120) = 0x5533300a; R(0xc144) = 0x0162493b; R(0xc14c) = 0x10420085; R(0xc70c) = 0xd3995c; R(0xc110) = 0x112000;

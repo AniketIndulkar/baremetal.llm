@@ -35,11 +35,15 @@ name = "bmllm-fajita"
 version = "0.1.0"
 dependencies = [
  "backend-aarch64",
+ "backend-api",
  "compute",
  "inference-core",
+ "lpass-dsp",
  "model-format",
+ "pcm",
  "platform-api",
  "platform-qemu-virt",
+ "sm8250",
  "tokenizer",
  "usb-acm",
 ]
@@ -72,6 +76,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lpass-dsp"
+version = "0.1.0"
+
+[[package]]
 name = "model-format"
 version = "0.1.0"
 dependencies = [
@@ -88,6 +96,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcm"
+version = "0.1.0"
+
+[[package]]
 name = "platform-api"
 version = "0.1.0"
 
@@ -100,6 +112,13 @@ dependencies = [
  "storage-api",
  "telemetry",
  "worker-sync",
+]
+
+[[package]]
+name = "sm8250"
+version = "0.1.0"
+dependencies = [
+ "platform-api",
 ]
 
 [[package]]

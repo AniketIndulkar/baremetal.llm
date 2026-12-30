@@ -65,7 +65,7 @@ const PHY_SETTINGS: [(u32, usize); 18] = [
 ];
 
 pub const SMMU: usize = 0x1500_0000;
-const SMMU_SIZE: usize = 0x8_0000;
+pub const SMMU_SIZE: usize = 0x8_0000;
 /// What the SMMU calls the USB controller on this chip.
 const STREAM: u32 = 0x740;
 

@@ -4,6 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 
+use crate::button::Event;
 use crate::model::{rate, About};
 use crate::screen::*;
 use crate::speed;
@@ -133,6 +134,41 @@ pub fn numbers(n: &Numbers) {
 pub fn status(colour: u32, what: core::fmt::Arguments<'_>) {
     fill(0, STATUS, WIDTH, 70, BLACK);
     text(24, STATUS, 1, colour, BLACK, what);
+}
+
+/// The volume button is held, and the microphone hears nothing yet.
+pub fn button(event: Event) {
+    match event {
+        Event::Held(ms) => held(ms, "VOLUME UP HELD"),
+        Event::Released => status(GREY, format_args!("no microphone: phone.sh sound")),
+    }
+}
+
+/// Somebody holds the button and speaks, as loud as this.
+pub fn listening(ms: u64, loudest: u16) {
+    held(ms, "LISTENING");
+    level(loudest);
+}
+
+fn held(ms: u64, what: &str) {
+    if ms == 0 {
+        fill(0, STATUS, WIDTH, 40, RED);
+    }
+    let seconds = tenths(ms / 100);
+    text(
+        24,
+        STATUS + 3,
+        1,
+        WHITE,
+        RED,
+        format_args!("{what}  {seconds} s "),
+    );
+}
+
+/// How loud it is, 0 to 32768, as a bar: each doubling is as long.
+fn level(loudest: u16) {
+    let doublings = |v: usize| (v.max(1) * v.max(1)).ilog2() as usize;
+    bar(doublings(loudest.into()).saturating_sub(8), 30 - 8);
 }
 
 pub fn bar(part: usize, whole: usize) {

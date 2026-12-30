@@ -23,6 +23,10 @@ inference-core = { path = "../../crates/inference-core" }
 model-format = { path = "../../crates/model-format" }
 usb-acm = { path = "../../crates/usb-acm" }
 tokenizer = { path = "../../crates/tokenizer" }
+backend-api = { path = "../../crates/backend-api" }
+pcm = { path = "../../crates/pcm" }
+lpass-dsp = { path = "../../crates/lpass-dsp" }
+sm8250 = { path = "../../drivers/sm8250" }
 
 [profile.release]
 panic = "abort"

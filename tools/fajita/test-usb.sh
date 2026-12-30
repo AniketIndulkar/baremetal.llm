@@ -16,8 +16,9 @@ limit() {
     perl -e '$t = shift; $p = fork // die; if (!$p) { setpgrp; exec @ARGV or exit 127 }
         $SIG{ALRM} = sub { print "stopped after $t s\n"; kill TERM => -$p }; $| = 1; alarm $t; waitpid $p, 0; exit($? ? 1 : 0)' "$@"
 }
-fb() { limit 30 fastboot -s "$PHONE" "$@" 2>&1; }
-phone() { limit 60 tools/fajita/phone.sh "$@" 2>&1; }
+alive() { kill -0 "$vm" 2>/dev/null || { echo "the test machine has stopped"; return 1; }; }
+fb() { alive && limit 30 fastboot -s "$PHONE" "$@" 2>&1; }
+phone() { alive && limit 60 tools/fajita/phone.sh "$@" 2>&1; }
 expect() { # what, wanted text, text
     grep -qF -- "$2" <<<"$3" || { echo "FAIL $1: wanted '$2', got: $(tail -c 300 <<<"$3")"; bad=1; }
 }
@@ -76,6 +77,37 @@ blind() {
     boot blind 5613 ,blind; expect step "asked for 825 MHz" "$(phone step 21)"; story
     expect blind "sensor is silent" "$(phone log)"; phone restart > /dev/null; finish 0
 }
+# The volume button: a press is told once, a flicker and a press from before the start never; and a restart while it is held.
+press() { kill -USR1 $vm; sleep "$1"; kill -USR2 $vm; sleep 0.3; }
+presses() { grep -cE 'volume up: let go' <<<"$(phone log)"; }
+button() {
+    boot button 5614 ,held; expect ready "volume up works, held now" "$(phone log)"; kill -USR2 $vm; sleep 0.3
+    [ "$(presses)" = 0 ] || { echo "FAIL button: a press from before the start"; bad=1; }
+    press 1; ms=$(phone log | grep -oE 'let go after [0-9]+' | grep -oE '[0-9]+'); [ "$ms" -gt 800 ] && [ "$ms" -lt 1300 ] || { echo "FAIL button: 1 s was $ms ms"; bad=1; }
+    kill -USR1 $vm; kill -USR2 $vm; sleep 0.3; press 0.3; [ "$(presses)" = 2 ] || { echo "FAIL button: $(presses) presses, not 2"; bad=1; }
+    story; press 0.3; [ "$(presses)" = 3 ] || { echo "FAIL button: not after an answer"; bad=1; }
+    # Held while an answer is written: that press is dropped.
+    kill -USR1 $vm; sleep 0.3; expect "ask while held" "$story" "$(phone ask "$opening")"; kill -USR2 $vm; sleep 0.3
+    [ "$(presses)" = 3 ] || { echo "FAIL button: a press across an answer"; bad=1; }
+    kill -USR1 $vm; sleep 1.2; phone restart > /dev/null; finish 0
+}
+# A phone where the button is not what we expect must work as before, without it.
+no_button() { # variant, port, what the log says
+    boot "$1" "$2" ",$1"; expect "$1" "$3" "$(phone log)"; press 0.3; [ "$(presses)" = 0 ] || { echo "FAIL $1: a press"; bad=1; }
+    story; phone restart > /dev/null; finish 0
+}
+pin() { no_button pin 5615 "the pin is not an input"; }
+old() { no_button old 5616 "unknown arbiter"; }
+mute() { no_button mute 5617 "the PMIC does not answer"; }
+# No audio DSP to be found: said, and everything else works as before.
+silent() {
+    boot silent 5618 ,silent; expect sound "step 1: no shared memory partition for the DSP" "$(phone sound)"; story
+    expect "damaged firmware" "step 0: the firmware file is damaged" "$(printf BMLLMDSPxxxxxxxxxxxxxxxx > "$T/bad.fw"; fb stage "$T/bad.fw")"
+    expect "hear without a microphone" "the microphone is not on" "$(phone hear 1)"
+    expect "listen without a microphone" "start the sound processor first" "$(fb oem listen 4 1 12)"
+    expect "after them" "$story" "$(phone ask "$opening")"
+    phone restart > /dev/null; finish 0
+}
 idle() { boot idle 5606 "" fajita.idle=2; finish 0; }
 mistakes() {
     boot mistakes 5607 ""
@@ -122,11 +154,11 @@ PY
     phone restart > /dev/null; finish 0
 }
 # In groups: every machine keeps eight cores busy, and all at once would be too slow for the time limits.
-for group in "first mistakes clock off" "adopt broken_off hot dead" "translating replug blind idle"; do
+for group in "first mistakes clock off" "adopt broken_off hot dead" "translating replug blind idle" "button pin old mute" "silent"; do
     for t in $group; do $t > "$T/$t.txt" 2>&1 & done
     wait
 done
-cat "$T"/{first,adopt,translating,replug,off,dead,idle,mistakes,broken_off,clock,hot,blind}.txt | tee "$T/all"
+cat "$T"/{first,adopt,translating,replug,off,dead,idle,mistakes,broken_off,clock,hot,blind,button,pin,old,mute,silent}.txt | tee "$T/all"
 if [ -n "${1:-}" ]; then
     { boot model 5609 ""; phone send "$1"; phone ask "Explain in two or three sentences what an operating system does."; phone ask "Why is the sky blue?"; phone video out/screens/usb-model.mp4; phone restart; finish 0; } 2>&1 | tee -a "$T/all"
 fi

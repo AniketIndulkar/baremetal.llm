@@ -5,7 +5,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use backend_aarch64::Aarch64;
+use backend_api::{CpuExecutor, OpCounters};
 use compute::GgmlType;
+use inference_core::audio::AudioEncoder;
+use inference_core::chat::{self, ChatTemplate};
 use inference_core::{KvType, Model, Sampler, SamplerConfig, Session, SessionOptions, StepHook};
 use model_format::{Gguf, Limits, MetaValue};
 use platform_api::WorkerPool;
@@ -16,6 +19,9 @@ use crate::hw::{self, now_ms};
 use crate::log::log;
 
 const CONTEXT: usize = 1024;
+/// The model's own words for dictation, as a system message. Asked by a user to
+/// write down a question, it answers the question.
+const WRITE_DOWN: &str = "Perform ASR.";
 
 /// A model inside the kernel, empty if it was built without one. Writable: its
 /// weights are rearranged where they are. Aligned as its tensors want.
@@ -102,11 +108,48 @@ impl StepHook for Alive {
     }
 }
 
+/// The part of a speech model that turns sound into what the model reads.
+pub struct Ears<'a>(AudioEncoder<'a>);
+
+/// Whether the file holds such a part, and not a model.
+pub fn is_ears(bytes: &[u8]) -> bool {
+    Gguf::parse(bytes, &Limits::default())
+        .is_ok_and(|g| matches!(g.get("general.architecture"), Some(MetaValue::Str("clip"))))
+}
+
+impl<'a> Ears<'a> {
+    pub fn load(bytes: &'a mut [u8]) -> Result<Self, String> {
+        let limits = Limits::default();
+        let mut alive = Alive { until: u64::MAX };
+        let packed =
+            inference_core::repack::repack_q4_0x4(&mut [&mut *bytes], &limits, &mut || {
+                alive.between_layers(0)
+            })
+            .map_err(|e| format!("repack: {e:?}"))?;
+        let gguf = Gguf::parse(bytes, &limits).map_err(|e| format!("encoder file: {e:?}"))?;
+        let mut encoder = AudioEncoder::load(&gguf).map_err(|e| format!("encoder: {e:?}"))?;
+        encoder
+            .adopt_q4_0x4(&packed)
+            .map_err(|e| format!("weights: {e:?}"))?;
+        Ok(Self(encoder))
+    }
+}
+
+/// What the model is given.
+#[derive(Clone, Copy)]
+pub enum Ask<'q> {
+    /// A question to answer.
+    Text(&'q str),
+    /// Somebody speaking, to write down: samples of 16 kHz.
+    Sound(&'q Ears<'q>, &'q [f32]),
+}
+
 /// A model ready to answer.
 pub struct Loaded<'a> {
     pub about: About,
     model: Model<'a>,
     tokenizer: Tokenizer,
+    template: ChatTemplate,
     backend: Aarch64,
     load_ms: u64,
 }
@@ -130,7 +173,12 @@ pub fn load<'a>(bytes: &'a mut [u8], step: &mut dyn FnMut(&str)) -> Result<Loade
     model
         .adopt_q4_0x4(&packed)
         .map_err(|e| format!("weights: {e:?}"))?;
+    let template = match gguf.get("tokenizer.chat_template") {
+        Some(MetaValue::Str(template)) => ChatTemplate::detect(Some(template)),
+        _ => ChatTemplate::Raw,
+    };
     Ok(Loaded {
+        template,
         about: about(&gguf, size, model.config.n_layers),
         model,
         tokenizer,
@@ -140,12 +188,67 @@ pub fn load<'a>(bytes: &'a mut [u8], step: &mut dyn FnMut(&str)) -> Result<Loade
 }
 
 impl Loaded<'_> {
-    /// Answers `question` in at most `limit` tokens and `seconds`. `emit` gets
-    /// the text as it is written, and returns whether to go on.
+    /// Whether it can be given [`Ears`].
+    pub fn can_hear(&self) -> bool {
+        self.model.is_lfm3() && self.tokenizer.token_id("<|image|>").is_some()
+    }
+
+    /// The model's chat format around a question. A plain model carries on
+    /// from the text itself.
+    fn prompt(&self, question: &str) -> Result<Vec<u32>, String> {
+        let tokenizer = &self.tokenizer;
+        if self.model.is_lfm3() {
+            return Ok(chat::user_turn_tokens(
+                self.template,
+                tokenizer,
+                question,
+                true,
+            ));
+        }
+        // Qwen's, with the thinking part left empty.
+        let prompt = if self.model.is_qwen35() {
+            format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        } else {
+            String::from(question)
+        };
+        let mut tokens = Vec::new();
+        tokenizer
+            .encode(&prompt, tokenizer.add_bos, CONTEXT / 2, &mut tokens)
+            .map_err(|e| format!("question: {e:?}"))?;
+        Ok(tokens)
+    }
+
+    /// The tokens for a sound to be written down, with room for the sound, and
+    /// where that room begins.
+    fn sound_prompt(&self, samples: usize) -> Result<(Vec<u32>, usize), String> {
+        let rows = AudioEncoder::tokens(samples).ok_or("the recording is too long")?;
+        let id = |name| {
+            let id = self.tokenizer.token_id(name);
+            id.ok_or("this model takes text only")
+        };
+        let mut tokens = Vec::new();
+        tokens.extend(self.tokenizer.bos);
+        let words = |text: &str, tokens: &mut Vec<u32>| {
+            let encoded = self.tokenizer.encode(text, false, CONTEXT, tokens);
+            encoded.map_err(|e| format!("question: {e:?}"))
+        };
+        let before = format!("<|im_start|>system\n{WRITE_DOWN}<|im_end|>\n<|im_start|>user\n");
+        words(&before, &mut tokens)?;
+        tokens.push(id("<|vision_start|>")?);
+        let at = tokens.len();
+        tokens.extend(core::iter::repeat_n(id("<|image|>")?, rows));
+        tokens.push(id("<|vision_end|>")?);
+        let after = "<|im_end|>\n<|im_start|>assistant\n<think></think>";
+        words(after, &mut tokens)?;
+        Ok((tokens, at))
+    }
+
+    /// Answers `ask` in at most `limit` tokens and `seconds`. `emit` gets the
+    /// text as it is written, and returns whether to go on.
     pub fn answer(
         &self,
         pool: &dyn WorkerPool,
-        question: &str,
+        ask: Ask<'_>,
         limit: usize,
         seconds: u64,
         step: &mut dyn FnMut(&str),
@@ -155,20 +258,30 @@ impl Loaded<'_> {
         let mut alive = Alive {
             until: now_ms() + seconds * 1000,
         };
-        // Qwen's chat format, with the thinking part left empty. A plain model
-        // carries on from the text itself.
-        let prompt = if model.is_qwen35() {
-            format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
-        } else {
-            String::from(question)
+        let (tokens, heard) = match ask {
+            Ask::Text(question) => (self.prompt(question)?, None),
+            Ask::Sound(ears, samples) => {
+                let (tokens, at) = self.sound_prompt(samples.len())?;
+                step("listening to the recording");
+                let counters = OpCounters::new();
+                let backend: &dyn compute::Backend = backend;
+                let exec = CpuExecutor::new(backend, &counters);
+                let rows = ears
+                    .0
+                    .encode(&exec, pool, samples, &mut |step, _| {
+                        alive.between_layers(step)
+                    })
+                    .map_err(|e| format!("listening: {e:?}"))?;
+                (tokens, Some((at, rows)))
+            }
         };
         let context = CONTEXT.min(model.config.max_seq_len);
-        let mut tokens = Vec::new();
-        tokenizer
-            .encode(&prompt, tokenizer.add_bos, context / 2, &mut tokens)
-            .map_err(|e| format!("question: {e:?}"))?;
+        if tokens.len() > context / 2 {
+            return Err(String::from("the question is too long"));
+        }
         // The question and the answer share the context.
         let limit = limit.min(context - tokens.len());
+        let stop = chat::end_of_turn_token(self.template, tokenizer);
         let options = SessionOptions {
             context_len: context,
             max_bytes: 1 << 30,
@@ -176,6 +289,11 @@ impl Loaded<'_> {
         };
         let mut session = Session::new(model, options).map_err(|e| format!("session: {e:?}"))?;
 
+        if let Some((at, rows)) = heard {
+            session
+                .set_media(at, rows)
+                .map_err(|e| format!("sound: {e:?}"))?;
+        }
         step("reading the question");
         let t = now_ms();
         session
@@ -191,7 +309,8 @@ impl Loaded<'_> {
         let t = now_ms();
         let mut next = sampler.sample(session.logits());
         let mut go_on = true;
-        while go_on && written.len() < limit && Some(next) != tokenizer.eos {
+        let ends = |token| [tokenizer.eos, stop].contains(&Some(token));
+        while go_on && written.len() < limit && !ends(next) {
             written.push(next);
             piece.clear();
             tokenizer.piece_bytes(next, &mut piece);

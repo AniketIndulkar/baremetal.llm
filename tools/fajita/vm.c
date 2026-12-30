@@ -61,6 +61,7 @@ static void finish(int code) { // with the lock held
     for (size_t i = 0; i < SHOWN; i += 4) untouched += *(uint32_t *)(splash + i) == 0xa5a5a5a5;
     printf("cores started %d, watchdog petted %d times, stray accesses %d, bytes written past the picture %zu, "
            "pixels never drawn %zu\n", started, pets, stray, beyond, untouched);
+    heat_end();
     if (usb.port) printf("USB: %ld transfers, %ld ended early, %ld bytes to the phone, %ld from it\n", usb.transfers, usb.ended,
                          usb.out, usb.in);
     FILE *f = fopen(args[3], "wb");
@@ -167,6 +168,10 @@ int main(int argc, char **argv) {
         // As after a real boot, memory is not zero. (Not all of it: the Mac needs some too.)
         memset(ram[i].host, 0xa5, ram[i].size < 0x10000000 ? ram[i].size : 0x10000000);
         CHECK(hv_vm_map(ram[i].host, ram[i].base, ram[i].size, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC));
+    }
+    if (strstr(getenv("VM_USB") ?: "", ",silent")) { // the memory shared with the audio DSP, with nothing in it
+        void *shared = mmap(0, 0x200000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        CHECK(hv_vm_map(shared, 0x86000000, 0x200000, HV_MEMORY_READ | HV_MEMORY_WRITE));
     }
     printf("image %zu bytes\n", load(argv[1], LOAD));
     load(argv[2], DTB);
